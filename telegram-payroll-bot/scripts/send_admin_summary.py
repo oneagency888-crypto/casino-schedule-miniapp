@@ -46,59 +46,27 @@ RESULT_FILE = "payroll_result.txt"
 
 # ──────────────────────────────────────────────
 # 방식 1: 구글 시트 PDF 내보내기 → PNG (실제 화면 캡처)
+#   왼쪽 블록(No.~Unit) + 오른쪽 블록(Days of working~Allowance)을
+#   각각 내보내 옆으로 이어붙여, 요약 캡처와 같은 모양을 만든다.
 # ──────────────────────────────────────────────
 
-def _last_data_row(all_values, p):
-    """마지막 직원 행 + 합계/메모 여유 4행."""
-    last = DATA_START_ROW
-    for row_idx in range(DATA_START_ROW - 1, len(all_values)):
-        if _get_cell(all_values[row_idx], p["name_col"]).strip():
-            last = row_idx + 1  # 1-based
-    return min(last + 4, len(all_values) if all_values else last + 4)
-
-
-def _autocrop(img, margin=20):
+def _ink_bbox(img):
     g = img.convert("L")
     diff = ImageChops.difference(g, Image.new("L", g.size, 255))
-    bbox = diff.getbbox()
-    if not bbox:
-        return img
-    left = max(bbox[0] - margin, 0)
-    top = max(bbox[1] - margin, 0)
-    right = min(bbox[2] + margin, img.width)
-    bottom = min(bbox[3] + margin, img.height)
-    return img.crop((left, top, right, bottom))
+    return diff.getbbox()
 
 
-def export_sheet_capture(profile, tab_name=None):
-    """해당 탭을 PDF로 내보내 PNG 바이트로 반환. 실패 시 예외."""
+def _export_range_png(spreadsheet_id, gid, range_a1, token):
+    """지정 범위를 100% 배율 PDF로 내보내 PIL 이미지로 반환 (여백·행높이 동일 보장)."""
     import pypdfium2 as pdfium
 
-    p = PROFILES[profile]
-    ws = get_worksheet(p["spreadsheet_id"], tab_name)
-    all_values = ws.get_all_values()
-    period = ws.title
-
-    if profile == "supervisor":
-        p = _detect_supervisor_columns(all_values, p)
-
-    end_col = _col_letter(max(p["chat_id_col"] - 1, 0))  # chat_id 열 제외
-    end_row = _last_data_row(all_values, p)
-    range_a1 = f"A1:{end_col}{end_row}"
-
-    creds = Credentials.from_service_account_file(
-        str(GOOGLE_CREDENTIALS_PATH),
-        scopes=["https://www.googleapis.com/auth/drive.readonly"],
-    )
-    creds.refresh(GoogleAuthRequest())
-
-    url = f"https://docs.google.com/spreadsheets/d/{p['spreadsheet_id']}/export"
+    url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export"
     params = {
         "format": "pdf",
-        "gid": ws.id,
+        "gid": gid,
         "range": range_a1,
-        "portrait": "false",
-        "scale": "2",            # fit to width
+        "portrait": "true",
+        "scale": "1",            # 100% — 두 블록의 행 높이가 같게 유지됨
         "size": "A4",
         "gridlines": "false",
         "sheetnames": "false",
@@ -108,40 +76,109 @@ def export_sheet_capture(profile, tab_name=None):
         "left_margin": "0.2",
         "right_margin": "0.2",
         "horizontal_alignment": "LEFT",
+        "vertical_alignment": "TOP",
     }
     resp = requests.get(
         url, params=params,
-        headers={"Authorization": f"Bearer {creds.token}"},
+        headers={"Authorization": f"Bearer {token}"},
         timeout=60,
     )
     resp.raise_for_status()
 
     pdf = pdfium.PdfDocument(resp.content)
-    pages = []
-    for i in range(len(pdf)):
-        bitmap = pdf[i].render(scale=4)  # 288dpi
-        pages.append(bitmap.to_pil())
-
+    pages = [pdf[i].render(scale=4).to_pil() for i in range(len(pdf))]
     if len(pages) == 1:
-        img = pages[0]
-    else:  # 여러 페이지면 세로로 이어붙임
-        width = max(pg.width for pg in pages)
-        height = sum(pg.height for pg in pages)
-        img = Image.new("RGB", (width, height), "white")
-        y = 0
-        for pg in pages:
-            img.paste(pg, (0, y))
-            y += pg.height
+        return pages[0]
+    width = max(pg.width for pg in pages)
+    height = sum(pg.height for pg in pages)
+    img = Image.new("RGB", (width, height), "white")
+    y = 0
+    for pg in pages:
+        img.paste(pg, (0, y))
+        y += pg.height
+    return img
 
-    img = _autocrop(img)
 
-    # 텔레그램 사진 제한(가로+세로 10,000px) 대비 축소
-    if img.width + img.height > 9500:
-        ratio = 9500 / (img.width + img.height)
-        img = img.resize((int(img.width * ratio), int(img.height * ratio)))
+def _find_period_row(all_values):
+    """'Salary Period'가 적힌 행(1-based)을 찾는다. 못 찾으면 3."""
+    for row_idx in range(min(8, len(all_values))):
+        for col_idx in range(4):
+            cell = _get_cell(all_values[row_idx], col_idx)
+            if "salary period" in " ".join(str(cell).split()).lower():
+                return row_idx + 1
+    return 3
+
+
+def export_sheet_capture(profile, tab_name=None):
+    """요약 캡처(좌측 인적사항 + Days/Allowance)를 PNG 바이트로 반환. 실패 시 예외."""
+    p = PROFILES[profile]
+    ws = get_worksheet(p["spreadsheet_id"], tab_name)
+    all_values = ws.get_all_values()
+    period = ws.title
+
+    if profile == "supervisor":
+        p = _detect_supervisor_columns(all_values, p)
+
+    days_col = _find_col_by_headers(
+        all_values, ["Days of working", "Working days", "Days"],
+        header_rows=(0, 1, 2, 3, 4, 5),
+    )
+    allowance_col = p.get("allowance_col")
+    if allowance_col is None:
+        allowance_col = _find_col_by_headers(all_values, ["Allowance"],
+                                             header_rows=(0, 1, 2, 3, 4, 5))
+
+    start_row = _find_period_row(all_values)          # Salary Period 바
+    last_name_row = DATA_START_ROW
+    for row_idx in range(DATA_START_ROW - 1, len(all_values)):
+        if _get_cell(all_values[row_idx], p["name_col"]).strip():
+            last_name_row = row_idx + 1
+    end_row = last_name_row + 1                        # 합계 행 포함
+
+    no_col = max(p["name_col"] - 1, 0)                 # 'No.' 열
+    left_range = f"{_col_letter(no_col)}{start_row}:{_col_letter(p['unit_col'])}{end_row}"
+
+    right_cols = [c for c in (days_col, allowance_col) if c is not None]
+    if not right_cols:
+        right_cols = [p["usdt_col"]]
+    right_range = (f"{_col_letter(min(right_cols))}{start_row}:"
+                   f"{_col_letter(max(right_cols))}{end_row}")
+
+    creds = Credentials.from_service_account_file(
+        str(GOOGLE_CREDENTIALS_PATH),
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    creds.refresh(GoogleAuthRequest())
+
+    img_l = _export_range_png(p["spreadsheet_id"], ws.id, left_range, creds.token)
+    img_r = _export_range_png(p["spreadsheet_id"], ws.id, right_range, creds.token)
+
+    bb_l = _ink_bbox(img_l)
+    bb_r = _ink_bbox(img_r)
+    if not bb_l or not bb_r:
+        raise RuntimeError("내보낸 PDF에서 내용을 찾지 못함")
+
+    # 두 블록은 같은 행 범위·여백이라 세로 좌표계가 동일 → 공통 세로 구간으로 자르면 줄이 맞음
+    top = min(bb_l[1], bb_r[1])
+    bottom = max(bb_l[3], bb_r[3])
+    part_l = img_l.crop((bb_l[0], top, bb_l[2], bottom))
+    part_r = img_r.crop((bb_r[0], top, bb_r[2], bottom))
+
+    gap, pad = 14, 20
+    canvas = Image.new(
+        "RGB",
+        (part_l.width + gap + part_r.width + pad * 2, part_l.height + pad * 2),
+        "white",
+    )
+    canvas.paste(part_l, (pad, pad))
+    canvas.paste(part_r, (pad + part_l.width + gap, pad))
+
+    if canvas.width + canvas.height > 9500:
+        ratio = 9500 / (canvas.width + canvas.height)
+        canvas = canvas.resize((int(canvas.width * ratio), int(canvas.height * ratio)))
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    canvas.save(buf, format="PNG")
     buf.seek(0)
     return period, buf
 
