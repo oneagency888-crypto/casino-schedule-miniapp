@@ -17,10 +17,16 @@ on:
         description: '테스트 모드 (나에게만 발송)'
         type: boolean
         default: true
+  repository_dispatch:
+    types: [send_payroll]
 
 jobs:
   send:
     runs-on: ubuntu-latest
+    env:
+      PROFILE: ${{ github.event.inputs.profile || github.event.client_payload.profile }}
+      TAB_NAME: ${{ github.event.inputs.tab_name || github.event.client_payload.tab_name }}
+      TEST_MODE: ${{ github.event.inputs.test_mode || github.event.client_payload.test_mode }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,13 +49,13 @@ jobs:
           GOOGLE_CREDENTIALS_PATH: credentials/google-service-account.json
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
           SUPERVISOR_SPREADSHEET_ID: ${{ secrets.SUPERVISOR_SPREADSHEET_ID }}
-          SHEET_TAB_NAME: ${{ github.event.inputs.tab_name }}
+          SHEET_TAB_NAME: ${{ env.TAB_NAME }}
           TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.test_mode }}" = "true" ]; then
-            python scripts/send_payroll.py "${{ github.event.inputs.profile }}" --test
+          if [ "$TEST_MODE" = "true" ]; then
+            python scripts/send_payroll.py "$PROFILE" --test
           else
-            python scripts/send_payroll.py "${{ github.event.inputs.profile }}"
+            python scripts/send_payroll.py "$PROFILE"
           fi
 
       - name: Send admin summary
@@ -59,7 +65,7 @@ jobs:
           GOOGLE_CREDENTIALS_PATH: credentials/google-service-account.json
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
           SUPERVISOR_SPREADSHEET_ID: ${{ secrets.SUPERVISOR_SPREADSHEET_ID }}
-          SHEET_TAB_NAME: ${{ github.event.inputs.tab_name }}
+          SHEET_TAB_NAME: ${{ env.TAB_NAME }}
           TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
           ADMIN_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
-        run: python scripts/send_admin_summary.py "${{ github.event.inputs.profile }}"
+        run: python scripts/send_admin_summary.py "$PROFILE"
