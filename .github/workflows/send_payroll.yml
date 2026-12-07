@@ -17,6 +17,10 @@ on:
         description: '테스트 모드 (나에게만 발송)'
         type: boolean
         default: true
+      summary_only:
+        description: '요약 이미지만 발송 (명세는 발송 안 함)'
+        type: boolean
+        default: false
   repository_dispatch:
     types: [send_payroll]
 
@@ -27,6 +31,7 @@ jobs:
       PROFILE: ${{ github.event.inputs.profile || github.event.client_payload.profile }}
       TAB_NAME: ${{ github.event.inputs.tab_name || github.event.client_payload.tab_name }}
       TEST_MODE: ${{ github.event.inputs.test_mode || github.event.client_payload.test_mode }}
+      SUMMARY_ONLY: ${{ github.event.inputs.summary_only || github.event.client_payload.summary_only }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,6 +48,7 @@ jobs:
           echo '${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}' > telegram-payroll-bot/credentials/google-service-account.json
 
       - name: Send payroll
+        if: ${{ env.SUMMARY_ONLY != 'true' }}
         working-directory: telegram-payroll-bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
