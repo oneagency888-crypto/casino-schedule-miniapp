@@ -51,3 +51,15 @@ jobs:
           else
             python scripts/send_payroll.py "${{ github.event.inputs.profile }}"
           fi
+
+      - name: Send admin summary
+        working-directory: telegram-payroll-bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GOOGLE_CREDENTIALS_PATH: credentials/google-service-account.json
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          SUPERVISOR_SPREADSHEET_ID: ${{ secrets.SUPERVISOR_SPREADSHEET_ID }}
+          SHEET_TAB_NAME: ${{ github.event.inputs.tab_name }}
+          TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
+          ADMIN_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
+        run: python scripts/send_admin_summary.py "${{ github.event.inputs.profile }}"

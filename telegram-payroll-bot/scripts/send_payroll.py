@@ -76,6 +76,13 @@ def main():
     print(f"\n{'=' * 30}")
     print(f"발송 완료: {success}명 성공 / {failed}명 실패")
 
+    # 관리자 요약(send_admin_summary.py)이 읽어갈 결과 파일
+    try:
+        with open("payroll_result.txt", "w") as f:
+            f.write(f"{success},{failed},{len(skipped)}")
+    except OSError:
+        pass
+
 
 if __name__ == "__main__":
     main()
